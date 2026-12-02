@@ -1,0 +1,41 @@
+"""Environment-based configuration. No secrets live in source code."""
+import logging
+import os
+import secrets
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+
+def _env_bool(name, default=False):
+    return os.environ.get(name, str(default)).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _secret_key():
+    key = os.environ.get('SECRET_KEY')
+    if not key:
+        logger.warning('SECRET_KEY not set: generating an ephemeral key (tokens expire on restart)')
+        key = secrets.token_hex(32)
+    return key
+
+
+class Settings:
+    SQLALCHEMY_DATABASE_URI = os.environ.get('DATABASE_URI', 'sqlite:///tasks.db')
+    SQLALCHEMY_TRACK_MODIFICATIONS = False
+    SECRET_KEY = _secret_key()
+
+    DEBUG = _env_bool('DEBUG', False)
+    HOST = os.environ.get('HOST', '127.0.0.1')
+    PORT = int(os.environ.get('PORT', '5000'))
+    CORS_ORIGINS = [o.strip() for o in os.environ.get('CORS_ORIGINS', '*').split(',') if o.strip()]
+
+    TOKEN_MAX_AGE_SECONDS = int(os.environ.get('TOKEN_MAX_AGE_SECONDS', str(8 * 3600)))
+
+    # SMTP is optional: when SMTP_HOST is empty, notifications are only logged.
+    SMTP_HOST = os.environ.get('SMTP_HOST', '')
+    SMTP_PORT = int(os.environ.get('SMTP_PORT', '587'))
+    SMTP_USER = os.environ.get('SMTP_USER', '')
+    SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD', '')
