@@ -1,18 +1,19 @@
 import logging
 
-from src.config.constants import DEFAULT_PRIORITY
-from src.database import transaction
-from src.errors import NotFoundError, ValidationError
+from src.config.constants import DEFAULT_PRIORITY, MAX_TASK_DESCRIPTION_LENGTH, PRIVILEGED_ROLES, STATUS_DONE, STATUS_PENDING
+from src.database import commit, transaction
+from src.errors import ForbiddenError, NotFoundError, ValidationError
 from src.models.task import Task
 from src.repositories import category_repository, task_repository, user_repository
-from src.services import notification_service, validation
+from src.services import validation
 from src.utils.clock import utcnow
 
 logger = logging.getLogger(__name__)
 
 
-def list_tasks():
-    return task_repository.list_all_with_relations()
+def list_tasks(limit=None, offset=None):
+    limit, offset = validation.pagination(limit, offset)
+    return task_repository.list_all_with_relations(limit, offset)
 
 
 def get_task(task_id):
@@ -22,10 +23,11 @@ def get_task(task_id):
     return task
 
 
-def search_tasks(text, status, priority, user_id):
+def search_tasks(text, status, priority, user_id, limit=None, offset=None):
     priority = validation.int_param(priority, 'Prioridade inválida') if priority else None
     user_id = validation.int_param(user_id, 'user_id inválido') if user_id else None
-    return task_repository.search(text, status, priority, user_id)
+    limit, offset = validation.pagination(limit, offset)
+    return task_repository.search(text, status, priority, user_id, limit, offset)
 
 
 def _ensure_user(user_id):
@@ -40,12 +42,23 @@ def _ensure_category(category_id):
         raise NotFoundError('Categoria não encontrada')
 
 
-def create_task(data):
+def _ensure_can_edit(task, actor):
+    """Admin/manager edit anything; others only tasks assigned to them (or unassigned ones)."""
+    if actor.role in PRIVILEGED_ROLES or task.user_id is None or task.user_id == actor.id:
+        return
+    raise ForbiddenError('Você só pode alterar tasks atribuídas a você')
+
+
+def _description(data, default=''):
+    return validation.description(data.get('description', default), MAX_TASK_DESCRIPTION_LENGTH)
+
+
+def create_task(data, notifier=None):
     validation.require_body(data)
     if not data.get('title'):
         raise ValidationError('Título é obrigatório')
     title = validation.title(data['title'])
-    status = validation.status(data.get('status', 'pending'))
+    status = validation.status(data.get('status', STATUS_PENDING))
     priority = validation.priority(data.get('priority', DEFAULT_PRIORITY))
     user_id = validation.reference_id(data.get('user_id'), 'user_id')
     category_id = validation.reference_id(data.get('category_id'), 'category_id')
@@ -56,24 +69,25 @@ def create_task(data):
     if category_id:
         _ensure_category(category_id)
 
-    task = Task(title=title, description=data.get('description', ''), status=status, priority=priority,
+    task = Task(title=title, description=_description(data), status=status, priority=priority,
                 user_id=user_id, category_id=category_id, due_date=due_date, tags=tags)
     with transaction('Erro ao criar task'):
         task_repository.add(task)
     logger.info('Task created: id=%s', task.id)
-    if assignee:
-        notification_service.notify_task_assigned(assignee, task)
+    if assignee and notifier:
+        notifier(assignee, task)
     return task
 
 
-def update_task(task_id, data):
+def update_task(task_id, data, actor, notifier=None):
     task = get_task(task_id)
+    _ensure_can_edit(task, actor)
     validation.require_body(data)
 
     if 'title' in data:
         task.title = validation.title(data['title'])
     if 'description' in data:
-        task.description = data['description']
+        task.description = _description(data, None)
     if 'status' in data:
         task.status = validation.status(data['status'])
     if 'priority' in data:
@@ -97,11 +111,10 @@ def update_task(task_id, data):
         task.tags = validation.tags(data['tags'])
 
     task.updated_at = utcnow()
-    with transaction('Erro ao atualizar'):
-        pass
+    commit('Erro ao atualizar')
     logger.info('Task updated: id=%s', task.id)
-    if new_assignee:
-        notification_service.notify_task_assigned(new_assignee, task)
+    if new_assignee and notifier:
+        notifier(new_assignee, task)
     return task
 
 
@@ -116,10 +129,10 @@ def stats():
     now = utcnow()
     total = task_repository.count()
     by_status = task_repository.count_by_status()
-    done = by_status.get('done', 0)
+    done = by_status.get(STATUS_DONE, 0)
     return {
         'total': total,
-        'pending': by_status.get('pending', 0),
+        'pending': by_status.get(STATUS_PENDING, 0),
         'in_progress': by_status.get('in_progress', 0),
         'done': done,
         'cancelled': by_status.get('cancelled', 0),

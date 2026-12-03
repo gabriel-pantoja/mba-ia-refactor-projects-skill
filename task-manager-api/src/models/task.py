@@ -1,4 +1,4 @@
-from src.config.constants import CLOSED_STATUSES
+from src.config.constants import CLOSED_STATUSES, DEFAULT_PRIORITY, MAX_PRIORITY, MIN_PRIORITY, STATUS_PENDING, TASK_STATUSES
 from src.database import db
 from src.utils.clock import utcnow
 
@@ -6,15 +6,15 @@ from src.utils.clock import utcnow
 class Task(db.Model):
     __tablename__ = 'tasks'
     __table_args__ = (
-        db.CheckConstraint("status IN ('pending','in_progress','done','cancelled')", name='ck_tasks_status'),
-        db.CheckConstraint('priority BETWEEN 1 AND 5', name='ck_tasks_priority'),
+        db.CheckConstraint('status IN (%s)' % ','.join(f"'{s}'" for s in TASK_STATUSES), name='ck_tasks_status'),
+        db.CheckConstraint(f'priority BETWEEN {MIN_PRIORITY} AND {MAX_PRIORITY}', name='ck_tasks_priority'),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     title = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text, nullable=True)
-    status = db.Column(db.String(50), default='pending', index=True)
-    priority = db.Column(db.Integer, default=3)
+    status = db.Column(db.String(50), default=STATUS_PENDING, index=True)
+    priority = db.Column(db.Integer, default=DEFAULT_PRIORITY)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=True, index=True)
     category_id = db.Column(db.Integer, db.ForeignKey('categories.id', ondelete='SET NULL'), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=utcnow)

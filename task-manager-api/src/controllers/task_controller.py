@@ -1,13 +1,21 @@
-from flask import jsonify, request
+from functools import partial
+
+from flask import current_app, g, jsonify, request
 
 from src.controllers import serializers
-from src.services import task_service
+from src.services import notification_service, task_service
 from src.utils.clock import utcnow
+
+
+def _notifier():
+    smtp = notification_service.smtp_settings(current_app.config)
+    return partial(notification_service.notify_task_assigned, smtp=smtp)
 
 
 def list_tasks():
     now = utcnow()
-    return jsonify([serializers.task_with_relations(t, now) for t in task_service.list_tasks()]), 200
+    tasks = task_service.list_tasks(request.args.get('limit'), request.args.get('offset'))
+    return jsonify([serializers.task_with_relations(t, now) for t in tasks]), 200
 
 
 def get_task(task_id):
@@ -15,12 +23,12 @@ def get_task(task_id):
 
 
 def create_task():
-    task = task_service.create_task(request.get_json(silent=True))
+    task = task_service.create_task(request.get_json(silent=True), _notifier())
     return jsonify(task.to_dict()), 201
 
 
 def update_task(task_id):
-    task = task_service.update_task(task_id, request.get_json(silent=True))
+    task = task_service.update_task(task_id, request.get_json(silent=True), g.current_user, _notifier())
     return jsonify(task.to_dict()), 200
 
 
@@ -35,6 +43,8 @@ def search_tasks():
         request.args.get('status', ''),
         request.args.get('priority', ''),
         request.args.get('user_id', ''),
+        request.args.get('limit'),
+        request.args.get('offset'),
     )
     return jsonify([t.to_dict() for t in tasks]), 200
 

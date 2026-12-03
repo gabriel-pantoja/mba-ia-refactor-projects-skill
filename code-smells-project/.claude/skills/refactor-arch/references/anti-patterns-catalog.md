@@ -24,6 +24,7 @@ Each entry: detection signals and default severity. Severity scale is based on M
 
 ### Unprotected admin / destructive endpoints
 - Signals: routes like `/admin/*`, `/reset`, `/query`, `/exec` with no auth; endpoints executing client-provided SQL/code/commands; delete-all operations reachable by anyone.
+- Also flag: DELETE/PUT on shared or other users' resources (users, tasks, categories) reachable anonymously, or guarded only by a "logged in" check while sign-up is open; role/privilege fields settable through create/update endpoints.
 
 ### Plaintext passwords
 - Signals: password stored or compared with `=`/`==` without hashing; seeds with readable passwords; `WHERE senha = '...'`.

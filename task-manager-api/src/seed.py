@@ -1,18 +1,28 @@
-"""Populate the database with sample data. Run with: python -m src.seed"""
+"""Populate the database with sample data (development only).
+
+Run with: DEBUG=true python -m src.seed   (or pass --force for a non-debug environment)
+Passwords come from SEED_ADMIN_PASSWORD / SEED_USER_PASSWORD; when unset, random ones are
+generated and logged once. WARNING: this wipes all existing tasks, users and categories.
+"""
 import logging
+import os
+import secrets
+import sys
 from datetime import timedelta
 
 from src.app import create_app
+from src.config.constants import ADMIN_ROLE, DEFAULT_ROLE, MANAGER_ROLE
 from src.database import db
 from src.models import Category, Task, User
 from src.utils.clock import utcnow
 
 logger = logging.getLogger(__name__)
 
+# (name, email, role)
 USERS = [
-    ('João Silva', 'joao@email.com', '1234', 'admin'),
-    ('Maria Santos', 'maria@email.com', 'abcd', 'user'),
-    ('Pedro Oliveira', 'pedro@email.com', 'pass', 'manager'),
+    ('João Silva', 'joao@email.com', ADMIN_ROLE),
+    ('Maria Santos', 'maria@email.com', DEFAULT_ROLE),
+    ('Pedro Oliveira', 'pedro@email.com', MANAGER_ROLE),
 ]
 
 CATEGORIES = [
@@ -37,8 +47,14 @@ TASKS = [
 ]
 
 
-def seed_data():
+def _password(env_name):
+    return os.environ.get(env_name) or secrets.token_urlsafe(12)
+
+
+def seed_data(force=False):
     app = create_app()
+    if not (force or app.config['DEBUG']):
+        raise SystemExit('Refusing to wipe the database outside DEBUG. Set DEBUG=true or pass --force.')
     with app.app_context():
         Task.query.delete()
         User.query.delete()
@@ -46,10 +62,12 @@ def seed_data():
         db.session.commit()
 
         users = []
-        for name, email, password, role in USERS:
+        for name, email, role in USERS:
+            password = _password('SEED_ADMIN_PASSWORD' if role == ADMIN_ROLE else 'SEED_USER_PASSWORD')
             user = User(name=name, email=email, role=role)
             user.set_password(password)
             users.append(user)
+            logger.info('Seed account: %s / %s (%s)', email, password, role)
         categories = [Category(name=n, description=d, color=c) for n, d, c in CATEGORIES]
         db.session.add_all(users + categories)
         db.session.commit()
@@ -68,4 +86,4 @@ def seed_data():
 
 
 if __name__ == '__main__':
-    seed_data()
+    seed_data(force='--force' in sys.argv)

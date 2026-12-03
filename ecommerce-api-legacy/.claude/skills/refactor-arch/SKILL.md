@@ -159,17 +159,24 @@ Proceed to Phase 3 (MVC refactoring)? This will modify project files. [y/N]
    └── app.py                    # composition root (app factory, wiring)
    ```
    Keep the original entry command working or update the README with the new one.
-3. **Refactor** applying the matching pattern from `references/refactoring-playbook.md` for each finding, keeping each endpoint's URL, method, and response format unchanged (do not break the public contract), while fixing the findings:
-   - CRITICAL: parameterized queries, secrets from environment, remove secret/config from responses, protect or remove destructive admin endpoints, hash passwords and stop returning them.
+3. **Build the CRITICAL checklist (before writing code)**: for every CRITICAL finding in the report, copy its `Recommendation:` and split it into one checkbox per clause (every "and", comma, and parenthetical is a separate item). Example for "Add an authentication middleware/decorator and require the admin role for destructive operations and for role changes":
+   - [ ] authentication middleware/decorator exists;
+   - [ ] admin role required on **every** destructive route named in the finding's `File:` and `Description:` (users, tasks, categories, ...);
+   - [ ] role changes restricted to admin (including at sign-up).
+   Also take every endpoint the Description lists (e.g. "delete users, tasks and categories") and list it by method + URL. A CRITICAL is not done until every box is ticked; a partial fix (e.g. login required, but not admin) must be reported as `✗`, never as fixed.
+4. **Refactor** applying the matching pattern from `references/refactoring-playbook.md` for each finding, keeping each endpoint's URL, method, and response format unchanged (do not break the public contract), while fixing the findings:
+   - CRITICAL: parameterized queries, secrets from environment, remove secret/config from responses, hash passwords with a salted algorithm and stop returning them, **raise the password minimum length when the Recommendation says so, and replace trivial seed passwords**, and protect or remove destructive endpoints with **authorization** (playbook pattern 4: role or owner), not only authentication. Open sign-up plus "any logged-in user" is the same as no protection.
    - HIGH: move business rules out of controllers/models, per-request DB connection instead of global state, transactional operations, debug off by default, auth where needed.
    - MEDIUM/LOW: remove N+1 and duplication, centralize validation and error handling, use logging, extract constants, fix naming and dead code.
    If a fix necessarily changes the external behavior (e.g. no longer returning `senha`, removing `/admin/query`), list it explicitly in the final output.
-4. **Validate**:
+5. **Validate**:
    - the application boots without errors;
    - every original endpoint recorded in the baseline still responds with the same status code and compatible response shape (exceptions: the intentional behavior changes listed above);
+   - **CRITICAL checklist, proven by running the app, not by reading code**: for each checkbox, make a real request and record the result. Security fixes need a negative test: for every protected route call it anonymously (expect 401), as a freshly self-registered non-privileged account (expect 403), and as the privileged account (expect 2xx); try the privilege-escalation payload (e.g. `PUT /users/<id> {"role": "admin"}` as a regular user) and expect 403; try a weak password and expect 400; confirm no response contains a password hash or secret. If sign-up is open, the "regular account" must come from that sign-up;
    - re-run the Phase 2 catalog against the new code and confirm no anti-pattern remains. If any remains, do NOT claim zero: list what is left and why.
-5. **Fix and re-validate** until validation passes, or report exactly what fails.
-6. Print the output below.
+6. **Fix and re-validate** until validation passes, or report exactly what fails.
+7. **Final audit of the report**: re-read each CRITICAL and HIGH `Recommendation:` word by word against the new code and list any clause not implemented under `## Validation` with `✗`. Update the project README (auth rules, roles, credentials, new env vars) so docs match the behavior.
+8. Print the output below.
 
 ### Output format
 
@@ -183,6 +190,7 @@ PHASE 3: REFACTORING COMPLETE
 ## Validation
   ✓ Application boots without errors
   ✓ All endpoints respond correctly
+  ✓ Every CRITICAL Recommendation applied in full (401/403/2xx checks run)
   ✓ Zero anti-patterns remaining
 ================================
 ```
@@ -193,6 +201,8 @@ Use `✗` instead of `✓` for any check that failed, and add one line under it 
 
 - Never start without the user's confirmation from Phase 2.
 - Only print `✓` for checks you actually ran and observed passing; never assume.
+- Apply each CRITICAL Recommendation **in full**: every clause and every endpoint it mentions. Doing the easy half (authentication) and skipping the rest (authorization, minimum password length) is a defect in this phase.
+- Authorization is separate from authentication. Never ship a destructive endpoint guarded only by "is logged in" when the report asks for admin/owner, especially when sign-up is public.
 - Preserve every original endpoint (URL, method); report any intentional change explicitly.
 - Do not delete the original files until the new structure is validated; remove them afterward so no dead duplicate code remains.
 - The structure tree must reflect the files actually created, not the reference example.

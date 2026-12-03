@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from src.config.constants import HIGH_PRIORITY_MAX, PRIORITY_LABELS, RECENT_DAYS
+from src.config.constants import HIGH_PRIORITY_MAX, PRIORITY_LABELS, RECENT_DAYS, STATUS_DONE, STATUS_PENDING, TASK_STATUSES
 from src.repositories import category_repository, task_repository, user_repository
 from src.services.task_service import completion_rate
 from src.services.user_service import get_user
@@ -33,7 +33,7 @@ def summary():
             'total_users': user_repository.count(),
             'total_categories': category_repository.count(),
         },
-        'tasks_by_status': {s: by_status.get(s, 0) for s in ('pending', 'in_progress', 'done', 'cancelled')},
+        'tasks_by_status': {s: by_status.get(s, 0) for s in TASK_STATUSES},
         'tasks_by_priority': {label: by_priority.get(level, 0) for level, label in PRIORITY_LABELS.items()},
         'overdue': {
             'count': len(overdue),
@@ -57,13 +57,13 @@ def user_report(user_id):
     by_status = task_repository.count_by_status(user_id)
     by_priority = task_repository.count_by_priority(user_id)
     total = task_repository.count(user_id)
-    done = by_status.get('done', 0)
+    done = by_status.get(STATUS_DONE, 0)
     return {
         'user': {'id': user.id, 'name': user.name, 'email': user.email},
         'statistics': {
             'total_tasks': total,
             'done': done,
-            'pending': by_status.get('pending', 0),
+            'pending': by_status.get(STATUS_PENDING, 0),
             'in_progress': by_status.get('in_progress', 0),
             'cancelled': by_status.get('cancelled', 0),
             'overdue': task_repository.count_overdue(utcnow(), user_id),

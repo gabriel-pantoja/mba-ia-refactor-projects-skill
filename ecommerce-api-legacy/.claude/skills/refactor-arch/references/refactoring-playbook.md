@@ -1,6 +1,8 @@
 # Refactoring Playbook (Phase 3)
 
-Concrete transformation patterns, one per anti-pattern from `anti-patterns-catalog.md`. Examples are Python/Flask + sqlite3; apply the same idea in other stacks. Always keep URLs, methods, and response shapes unless the pattern says otherwise.
+Concrete transformation patterns, one per anti-pattern from `anti-patterns-catalog.md`. Every pattern shows **Before** and **After** code. Examples are Python/Flask (sqlite3 or SQLAlchemy); apply the same idea in other stacks. Always keep URLs, methods, and response shapes unless the pattern says otherwise.
+
+**A pattern is applied in full, not in part.** When a finding's Recommendation has several clauses (e.g. "add auth *and* require admin for destructive operations *and* for role changes"), each clause is a separate deliverable. See "Applying a CRITICAL Recommendation" in SKILL.md Phase 3.
 
 Order of work: config → database/connection → models → controllers → routes → error handler → entry point. Validate after each step when possible.
 
@@ -64,21 +66,76 @@ def usuario_to_dict(row):
 ```
 Behavior change: responses no longer include `senha`/`secret_key` — list it in the Phase 3 output.
 
-## 4. Unprotected admin / destructive endpoints
+## 4. Unprotected admin / destructive endpoints → authorization by role or owner
 
-- Arbitrary SQL endpoint (`/admin/query`): remove it. Behavior change to report.
-- Destructive endpoints (`/admin/reset-db`): require admin auth (pattern 12) and enable only when `DEBUG`/dev flag is on.
+Authentication ("who are you?", pattern 8) is **not** authorization ("may you do this?"). If sign-up is open (`POST /users`), a decorator that only checks "has a valid token" gives every anonymous visitor the same power in two requests. Every destructive operation (DELETE, reset, bulk update, role/privilege change) needs an explicit rule, chosen from the table:
+
+| Resource | Rule | Decorator / check |
+|----------|------|-------------------|
+| Arbitrary SQL / exec endpoint | remove it | n/a (report as behavior change) |
+| System-wide or shared data (categories, users, reset-db, any DELETE the report marks "admin") | **role** | `require_admin` on the route |
+| Data that belongs to a user (their tasks, orders, profile) | **owner or admin** | ownership check in the service |
+
+Before (login only; any self-registered account can delete anything):
 ```python
-@admin_bp.route("/admin/reset-db", methods=["POST"])
-@require_role("admin")
-def reset_db():
-    if not current_app.config["DEBUG"]:
-        abort(404)
-    ...
+task_bp.add_url_rule('/tasks/<int:task_id>', 'delete_task',
+                     require_auth(task_controller.delete_task), methods=['DELETE'])
+category_bp.add_url_rule('/categories/<int:cat_id>', 'delete_category',
+                         require_auth(category_controller.delete_category), methods=['DELETE'])
 ```
+After, by role (route level, controller untouched):
+```python
+# middlewares/auth.py
+def require_admin(view):
+    @wraps(view)
+    @require_auth
+    def wrapper(*args, **kwargs):
+        if not g.current_user.is_admin():
+            raise ForbiddenError('Apenas administradores podem realizar esta ação')   # 403
+        return view(*args, **kwargs)
+    return wrapper
 
-## 5. Plaintext passwords → hashing
+# views/routes.py
+task_bp.add_url_rule('/tasks/<int:task_id>', 'delete_task',
+                     require_admin(task_controller.delete_task), methods=['DELETE'])
+category_bp.add_url_rule('/categories/<int:cat_id>', 'delete_category',
+                         require_admin(category_controller.delete_category), methods=['DELETE'])
+```
+After, by owner or admin (resource-level; the rule lives in the service, which receives the actor):
+```python
+# controllers/task_controller.py
+def delete_task(task_id):
+    task_service.delete_task(task_id, actor=g.current_user)     # route wrapped with require_auth
+    return jsonify({'message': 'Task deletada com sucesso'}), 200
 
+# services/task_service.py
+def delete_task(task_id, actor):
+    task = get_task(task_id)                                    # 404 if missing
+    if not (actor.is_admin() or task.user_id == actor.id):      # unowned tasks: admin only
+        raise ForbiddenError('Você só pode remover suas próprias tasks')
+    with transaction('Erro ao deletar'):
+        task_repository.delete(task)
+```
+Privilege fields follow the same rule: only an admin may set `role`/`active`, including at self-registration.
+```python
+if role != 'user' and not (actor and actor.is_admin()):
+    raise ForbiddenError('Apenas administradores podem atribuir papéis')
+```
+Rules:
+- Pick the strictest rule the audit Recommendation states. If it says "require admin", use `require_admin`; use owner-or-admin only when the user asks for it.
+- Owner checks are only sound if the owner field cannot be rewritten by a weaker route. If `PUT /tasks/<id>` can change `user_id` without auth/ownership, anyone can take ownership and then delete. Protect the ownership-changing routes too, or use the role rule.
+- `DEBUG`-only endpoints (`/admin/reset-db`) additionally return 404 when `DEBUG` is off.
+- Verify with three callers per destructive route: anonymous → 401, authenticated non-admin (a freshly self-registered account) → 403, admin → 2xx. Never mark it done from reading the decorator.
+- Behavior change to report: clients that were allowed to delete now get 401/403.
+
+## 5. Plaintext / weak password hashing → salted hashing + real minimum length
+
+Before:
+```python
+senha = hashlib.md5(senha.encode()).hexdigest()          # or stored as plaintext
+if len(senha) < 4: ...                                   # magic number, too short
+```
+After:
 ```python
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -91,12 +148,27 @@ row = cursor.execute("SELECT * FROM usuarios WHERE email = ?", (email,)).fetchon
 if row and check_password_hash(row["senha"], senha):
     return usuario_to_dict(row)
 ```
-Seed users must be inserted hashed. Existing plaintext rows need a one-time migration (hash on first successful login or a script).
+Move the minimum length to config (`MIN_PASSWORD_LENGTH = 8`) and use it in both the validator and its error message. If the audit says "raise the minimum length", the number must actually change. Seed users must be inserted hashed, with passwords that satisfy the new minimum (update the README credentials). Existing plaintext rows need a one-time migration (hash on first successful login or a script).
 
 ## 6. God Class / God File → split by responsibility
 
-Before: `app.py` registers routes, runs SQL (`/admin/*`), and boots the server.
-After: move SQL to models, handlers to controllers, route table to `views/routes.py`, boot to `app.py`.
+Before (`app.py`, one file does everything):
+```python
+@app.route("/admin/reset-db", methods=["POST"])
+def reset_db():
+    conn = sqlite3.connect("loja.db")
+    conn.execute("DELETE FROM pedidos")
+    ...
+if __name__ == "__main__":
+    app.run(debug=True)
+```
+After (one responsibility per file):
+```python
+# models/pedido_model.py        -> def delete_all(conn): conn.execute("DELETE FROM pedidos")
+# controllers/admin_controller.py -> def reset_db(): pedido_model.delete_all(get_db()); return jsonify(...), 200
+# views/routes.py               -> admin_bp.add_url_rule("/admin/reset-db", "reset_db", require_admin(reset_db), methods=["POST"])
+# app.py                        -> create_app() wires config, db, errors, routes
+```
 
 Procedure:
 1. List every function/route and tag it routing / controller / business / data / config.
@@ -106,6 +178,12 @@ Procedure:
 
 ## 7. Debug / insecure configuration
 
+Before:
+```python
+app.run(debug=True, host="0.0.0.0")
+CORS(app)
+```
+After:
 ```python
 app.run(host=settings.HOST, port=settings.PORT, debug=settings.DEBUG)
 ```
@@ -113,6 +191,14 @@ with `HOST` defaulting to `127.0.0.1` and `DEBUG` defaulting to off. Production:
 
 ## 8. Missing authN/authZ → token + decorator
 
+Before:
+```python
+@app.route("/login", methods=["POST"])
+def login():
+    ...
+    return jsonify({"token": "fake-jwt-token-" + str(user.id)})   # nothing verifies it
+```
+After:
 ```python
 # middlewares/auth.py
 import functools
@@ -134,7 +220,7 @@ def require_role(*roles):
         return wrapper
     return decorator
 ```
-`/login` issues the token. Apply `@require_role("admin")` to write/admin routes. This is a behavior change (clients must send the token): report it, and keep read-only public routes open if the original contract required it.
+`/login` issues a signed, expiring token (`URLSafeTimedSerializer(SECRET_KEY).dumps({"uid": user.id})`); the decorator loads the user from the database on each request, so deactivated users lose access. Apply `require_role("admin")` to destructive and admin routes (pattern 4 decides role vs owner per route). A decorator that only checks "logged in" is not enough for those routes. This is a behavior change (clients must send the token): report it, and keep read-only public routes open if the original contract required it.
 
 ## 9. Business logic in Controller/Model → service layer
 
@@ -195,7 +281,15 @@ Schema creation and seeding move to `init_schema()` called once from the entry p
 
 ## 11. Tight coupling / no DI
 
-Controllers must not import the DB module. Inject collaborators through function parameters or construct them in the composition root.
+Before:
+```python
+# controllers/produto_controller.py
+from database import get_db
+def listar():
+    rows = get_db().execute("SELECT * FROM produtos").fetchall()
+    return jsonify([dict(r) for r in rows])
+```
+After: controllers must not import the DB module. Inject collaborators through function parameters or construct them in the composition root.
 ```python
 # controllers/produto_controller.py
 def make_produto_controller(produto_service):
@@ -207,6 +301,15 @@ For small Flask apps, a pragmatic form is acceptable: controllers call a service
 
 ## 12. Non-atomic operations → transactions
 
+Before (each statement commits on its own; a failure leaves a half-created order, and check-then-act races on stock):
+```python
+if produto["estoque"] >= qtd:
+    cursor.execute("INSERT INTO pedidos ...")
+    conn.commit()
+    cursor.execute("UPDATE produtos SET estoque = estoque - ? WHERE id = ?", (qtd, pid))
+    conn.commit()
+```
+After:
 ```python
 def inserir_com_itens(conn, usuario_id, itens, total):
     try:
@@ -263,12 +366,37 @@ One function serves both "all orders" and "orders by user" (also removes duplica
 
 ## 14. Code duplication → shared helpers
 
-- Row→dict mapping: one `produto_to_dict(row)` / `dict(row)` per entity.
+Before (the same overdue rule and serialization pasted in six handlers):
+```python
+for t in tasks:
+    overdue = bool(t.due_date and t.status not in ("done", "cancelled") and t.due_date < datetime.utcnow())
+    out.append({"id": t.id, "title": t.title, "status": t.status, "overdue": overdue})
+```
+After (one rule, one serializer, reused everywhere):
+```python
+# models/task.py
+def is_overdue(self, now=None):
+    if not self.due_date or self.status in CLOSED_STATUSES:
+        return False
+    return self.due_date < (now or utcnow())
+
+# controllers/serializers.py
+def task_brief(task, now=None):
+    return {"id": task.id, "title": task.title, "status": task.status, "overdue": task.is_overdue(now)}
+```
+- Row→dict mapping: one serializer per response shape; prefer deleting the unused duplicate over keeping both.
 - Validation: one `validar_produto(dados, parcial=False)` used by create and update.
 - Repeated try/except: removed by the central error handler (pattern 16).
 
 ## 15. Missing input validation → validators
 
+Before:
+```python
+data = request.get_json()
+if len(data["title"]) < 3: ...          # TypeError on non-string, 500 on None body
+priority = int(request.args["priority"]) # ValueError -> 500
+```
+After:
 ```python
 def validar_produto(dados):
     if not isinstance(dados, dict):
@@ -289,6 +417,16 @@ Also validate: existence of referenced ids (usuario, produto, pedido), positive 
 
 ## 16. Leaky / repeated error handling → central handler
 
+Before (repeated in every handler):
+```python
+try:
+    db.session.commit()
+    return jsonify(obj.to_dict()), 201
+except:
+    db.session.rollback()
+    return jsonify({"error": "Erro interno"}), 500
+```
+After:
 ```python
 # middlewares/error_handler.py
 import logging
@@ -317,6 +455,19 @@ Controllers drop their `try/except`; they raise `AppError` subclasses.
 
 ## 17. Weak schema → constraints and indexes
 
+Before:
+```python
+user_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+status = db.Column(db.String(50), default="pending")
+```
+After (SQLAlchemy):
+```python
+__table_args__ = (db.CheckConstraint("status IN ('pending','in_progress','done','cancelled')", name="ck_tasks_status"),)
+user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), index=True)
+status = db.Column(db.String(50), default="pending", index=True)
+# and PRAGMA foreign_keys=ON on every SQLite connection
+```
+After (raw SQL):
 ```sql
 CREATE TABLE IF NOT EXISTS usuarios (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -340,6 +491,11 @@ CREATE INDEX IF NOT EXISTS idx_pedidos_usuario ON pedidos(usuario_id);
 
 ## 18. Deprecated APIs → current equivalents
 
+Before / After:
+```python
+task = Task.query.get(task_id)        →  task = db.session.get(Task, task_id)
+created_at = datetime.utcnow()        →  created_at = datetime.now(timezone.utc)
+```
 | Deprecated | Replacement |
 |------------|-------------|
 | `@app.before_first_request` | initialize in app factory / `with app.app_context()` at startup |
@@ -351,6 +507,8 @@ CREATE INDEX IF NOT EXISTS idx_pedidos_usuario ON pedidos(usuario_id);
 
 ## 19. print() → logging
 
+Before: `print("Enviando email para", user.email)`
+After:
 ```python
 import logging
 logger = logging.getLogger(__name__)
@@ -360,9 +518,26 @@ Configure level/format once in the entry point. Do not log passwords or full ema
 
 ## 20. Magic numbers/strings → constants/config
 
-Move literals (discount tiers, name length limits, categories, statuses, ports, version) to `config/settings.py` or module-level named constants/enums, and reference them by name.
+Before:
+```python
+if len(title) < 3 or len(title) > 200: ...
+if status not in ["pending", "in_progress", "done", "cancelled"]: ...
+```
+After:
+```python
+# config/constants.py
+TASK_STATUSES = ("pending", "in_progress", "done", "cancelled")
+MIN_TITLE_LENGTH, MAX_TITLE_LENGTH = 3, 200
+
+if not MIN_TITLE_LENGTH <= len(title) <= MAX_TITLE_LENGTH: ...
+if status not in TASK_STATUSES: ...
+```
+Move every literal (discount tiers, limits, roles, categories, statuses, ports, version) to `config/` and reference it by name, including in error messages.
 
 ## 21. Poor naming and dead code
+
+Before: `def get(id): c2 = conn.cursor(); for p in rows: ...`
+After: `def buscar_produto(produto_id): itens_cursor = ...`
 
 - Rename shadowing params (`id` → `produto_id`), `cursor2/cursor3` → `itens_cursor` (or remove via JOIN).
 - Pick one naming convention and language for functions (e.g. `listar_`, `buscar_`, `criar_`).
@@ -370,7 +545,8 @@ Move literals (discount tiers, name length limits, categories, statuses, ports, 
 
 ## 22. Side effects that are only printed
 
-Implement the effect or isolate it behind a service: e.g. cancelling an order calls `pedido_service.cancelar(pedido_id)` which, in one transaction, sets the status and restores the stock of each item.
+Before: `print("ENVIANDO EMAIL: pedido cancelado")` inside a controller, or a service nobody calls.
+After: implement the effect or isolate it behind a service: e.g. cancelling an order calls `pedido_service.cancelar(pedido_id)` which, in one transaction, sets the status and restores the stock of each item.
 
 ---
 
@@ -405,5 +581,5 @@ if __name__ == "__main__":
 
 1. Boot: start the app, confirm no traceback and the port responds.
 2. Smoke-test every original endpoint (same method/URL) and compare status codes and JSON keys with the Phase 3 baseline.
-3. Exercise the fixed behaviors: SQL injection payload on login returns 401/400, invalid payloads return 400 (not 500), creating then cancelling an order restores stock.
+3. Exercise the fixed behaviors (authorization: for each protected route call it anonymous, as a freshly self-registered non-admin, and as admin: expect 401 / 403 / 2xx): SQL injection payload on login returns 401/400, invalid payloads return 400 (not 500), creating then cancelling an order restores stock.
 4. Re-run the catalog against the new code; only print `Zero anti-patterns remaining` if the re-scan is clean, otherwise list what remains.

@@ -7,7 +7,7 @@ class Category(db.Model):
     __tablename__ = 'categories'
 
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(100), nullable=False)
+    name = db.Column(db.String(100), nullable=False, unique=True)
     description = db.Column(db.String(300), nullable=True)
     color = db.Column(db.String(7), default=DEFAULT_COLOR)
     created_at = db.Column(db.DateTime, default=utcnow)

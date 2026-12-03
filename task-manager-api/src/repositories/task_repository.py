@@ -1,7 +1,7 @@
 from sqlalchemy import case, func
 from sqlalchemy.orm import joinedload
 
-from src.config.constants import CLOSED_STATUSES
+from src.config.constants import CLOSED_STATUSES, STATUS_DONE
 from src.database import db
 from src.models.task import Task
 
@@ -10,26 +10,39 @@ def get(task_id):
     return db.session.get(Task, task_id)
 
 
-def list_all_with_relations():
-    return Task.query.options(joinedload(Task.user), joinedload(Task.category)).all()
+def _page(query, limit, offset):
+    query = query.order_by(Task.id)
+    if limit is not None:
+        query = query.limit(limit).offset(offset or 0)
+    return query.all()
 
 
-def list_by_user(user_id):
-    return Task.query.filter_by(user_id=user_id).all()
+def _escape_like(text):
+    return text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
 
 
-def search(text=None, status=None, priority=None, user_id=None):
+def list_all_with_relations(limit=None, offset=0):
+    query = Task.query.options(joinedload(Task.user), joinedload(Task.category))
+    return _page(query, limit, offset)
+
+
+def list_by_user(user_id, limit=None, offset=0):
+    return _page(Task.query.filter_by(user_id=user_id), limit, offset)
+
+
+def search(text=None, status=None, priority=None, user_id=None, limit=None, offset=0):
     query = Task.query
     if text:
-        pattern = f'%{text}%'
-        query = query.filter(db.or_(Task.title.like(pattern), Task.description.like(pattern)))
+        pattern = f'%{_escape_like(text)}%'
+        query = query.filter(db.or_(Task.title.like(pattern, escape='\\'),
+                                    Task.description.like(pattern, escape='\\')))
     if status:
         query = query.filter(Task.status == status)
     if priority is not None:
         query = query.filter(Task.priority == priority)
     if user_id is not None:
         query = query.filter(Task.user_id == user_id)
-    return query.all()
+    return _page(query, limit, offset)
 
 
 def _scoped(query, user_id):
@@ -67,12 +80,12 @@ def count_created_since(since):
 
 
 def count_done_updated_since(since):
-    return Task.query.filter(Task.status == 'done', Task.updated_at >= since).count()
+    return Task.query.filter(Task.status == STATUS_DONE, Task.updated_at >= since).count()
 
 
 def stats_by_user():
     """Returns {user_id: (total, completed)} in a single aggregated query."""
-    completed = func.sum(case((Task.status == 'done', 1), else_=0))
+    completed = func.sum(case((Task.status == STATUS_DONE, 1), else_=0))
     rows = db.session.query(Task.user_id, func.count(Task.id), completed).group_by(Task.user_id).all()
     return {user_id: (total, int(done or 0)) for user_id, total, done in rows}
 
