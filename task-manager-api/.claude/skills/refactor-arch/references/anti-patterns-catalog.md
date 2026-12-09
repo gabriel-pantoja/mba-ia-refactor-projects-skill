@@ -35,7 +35,7 @@ Each entry: detection signals and default severity. Severity scale is based on M
 ## HIGH
 
 ### Debug enabled / insecure configuration
-- Signals: `debug=True`, `DEBUG = True`, `host="0.0.0.0"` with debug, permissive `CORS(app)` on everything, verbose error output in production config.
+- Signals: `debug=True`, `DEBUG = True`, `host="0.0.0.0"` with debug, permissive `CORS(app)` on everything, or a CORS origins setting whose default is `*` (configurable but still open by default), verbose error output in production config.
 
 ### Missing authentication / authorization
 - Signals: no auth decorator/middleware; role field (`tipo`, `role`) never checked; login returns no token/session.

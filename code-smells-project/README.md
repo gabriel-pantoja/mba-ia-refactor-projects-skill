@@ -19,7 +19,7 @@ A aplicação sobe em `http://127.0.0.1:5000`. O banco SQLite (`loja.db`) é cri
 | `FLASK_DEBUG` | `0` | `1` habilita debug e `POST /admin/reset-db` |
 | `HOST` / `PORT` | `127.0.0.1` / `5000` | Endereço do servidor |
 | `DB_PATH` | `loja.db` | Arquivo SQLite |
-| `CORS_ORIGINS` | `*` | Origens permitidas |
+| `CORS_ORIGINS` | vazio | Origens permitidas, separadas por vírgula (vazio = CORS desligado) |
 | `SEED_ADMIN_PASSWORD` / `SEED_USER_PASSWORD` | valores de desenvolvimento | Senhas dos usuários de exemplo |
 
 ## Autenticação

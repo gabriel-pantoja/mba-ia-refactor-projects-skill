@@ -70,7 +70,7 @@ config is read by all; nothing depends on app.py
 ## Checklist for a valid MVC result
 
 - [ ] Directory structure with config, models, views/routes, controllers, middlewares, entry point
-- [ ] Configuration in a config module, no hardcoded secrets/limits
+- [ ] Configuration in a config module, no hardcoded secrets/limits; no config default of `*` (e.g. CORS origins)
 - [ ] Models abstract all data access (parameterized queries, no global connection)
 - [ ] Routes only map URLs to controllers
 - [ ] Controllers hold the request flow, no SQL

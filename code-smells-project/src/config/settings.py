@@ -31,7 +31,8 @@ class Settings:
     DB_PATH = os.environ.get("DB_PATH", "loja.db")
     # Sem SECRET_KEY no ambiente, gera uma chave efêmera (tokens expiram ao reiniciar).
     SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
-    CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "*")
+    # Lista de origens separadas por vírgula; vazio = nenhuma origem cruzada permitida.
+    CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
     # Senhas dos usuários de exemplo (apenas dados iniciais de desenvolvimento).
     SEED_ADMIN_PASSWORD = os.environ.get("SEED_ADMIN_PASSWORD", "admin123")
     SEED_USER_PASSWORD = os.environ.get("SEED_USER_PASSWORD", "123456")

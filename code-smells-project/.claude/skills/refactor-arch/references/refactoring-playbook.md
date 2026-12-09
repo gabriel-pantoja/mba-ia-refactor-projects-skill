@@ -187,7 +187,7 @@ After:
 ```python
 app.run(host=settings.HOST, port=settings.PORT, debug=settings.DEBUG)
 ```
-with `HOST` defaulting to `127.0.0.1` and `DEBUG` defaulting to off. Production: serve with gunicorn/waitress, not `app.run`. Restrict CORS origins via config when possible.
+with `HOST` defaulting to `127.0.0.1` and `DEBUG` defaulting to off. Production: serve with gunicorn/waitress, not `app.run`. Restrict CORS: read the allowed origins from config (`CORS_ORIGINS`, comma-separated) and default to an empty list or explicit origins, **never `*`**. Document the variable in the README / `.env.example`; with it unset, cross-origin requests must be refused.
 
 ## 8. Missing authN/authZ → token + decorator
 
@@ -564,7 +564,7 @@ from src.middlewares.error_handler import register_error_handlers
 def create_app():
     app = Flask(__name__)
     app.config.from_object(Settings)
-    CORS(app)
+    CORS(app, origins=app.config["CORS_ORIGINS"])  # default: empty list, never "*"
     init_db(app)
     register_error_handlers(app)
     register_routes(app)
