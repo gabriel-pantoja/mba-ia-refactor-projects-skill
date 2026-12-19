@@ -164,8 +164,16 @@ Proceed to Phase 3 (MVC refactoring)? This will modify project files. [y/N]
    - [ ] admin role required on **every** destructive route named in the finding's `File:` and `Description:` (users, tasks, categories, ...);
    - [ ] role changes restricted to admin (including at sign-up).
    Also take every endpoint the Description lists (e.g. "delete users, tasks and categories") and list it by method + URL. A CRITICAL is not done until every box is ticked; a partial fix (e.g. login required, but not admin) must be reported as `✗`, never as fixed.
+
+   **Secrets sub-checklist.** For every secret or seed password a CRITICAL finding names, add one box per item, using `references/refactoring-playbook.md` patterns 2 and 2b:
+   - [ ] read from the environment, with no literal default (`os.environ.get("X", "<literal>")` and `process.env.X || '<literal>'` are both defects);
+   - [ ] no placeholder or known value is accepted (e.g. `change-me`, `admin123`, `123456`, `pk_live_...`);
+   - [ ] the app refuses to boot when a required secret is missing or a placeholder (except under the explicit dev flag, where a random value is used);
+   - [ ] seed passwords are random (or from env), stored only as hashes, and never written to the repository;
+   - [ ] the README and `.env.example` mark each variable as required or optional.
 4. **Refactor** applying the matching pattern from `references/refactoring-playbook.md` for each finding, keeping each endpoint's URL, method, and response format unchanged (do not break the public contract), while fixing the findings:
-   - CRITICAL: parameterized queries, secrets from environment, remove secret/config from responses, hash passwords with a salted algorithm and stop returning them, **raise the password minimum length when the Recommendation says so, and replace trivial seed passwords**, and protect or remove destructive endpoints with **authorization** (playbook pattern 4: role or owner), not only authentication. Open sign-up plus "any logged-in user" is the same as no protection.
+   - CRITICAL: parameterized queries, secrets from environment, remove secret/config from responses, hash passwords with a salted algorithm and stop returning them, **raise the password minimum length when the Recommendation says so**, and protect or remove destructive endpoints with **authorization** (playbook pattern 4: role or owner), not only authentication. Open sign-up plus "any logged-in user" is the same as no protection.
+   - Secrets (playbook patterns 2 and 2b): **no literal defaults** for any secret or seed password; **required secrets make the app fail at boot** when they are missing or are a placeholder; seed passwords are generated randomly (or read from env), stored only as hashes, and never written to the repository. Do not replace a literal default with another literal default, and do not replace a boot failure with a 503 or a warning.
    - HIGH: move business rules out of controllers/models, per-request DB connection instead of global state, transactional operations, debug off by default, CORS restricted (config default is an empty list or explicit origins, never `*`), auth where needed.
    - MEDIUM/LOW: remove N+1 and duplication, centralize validation and error handling, use logging, extract constants, fix naming and dead code.
    If a fix necessarily changes the external behavior (e.g. no longer returning `senha`, removing `/admin/query`), list it explicitly in the final output.
@@ -173,9 +181,15 @@ Proceed to Phase 3 (MVC refactoring)? This will modify project files. [y/N]
    - the application boots without errors;
    - every original endpoint recorded in the baseline still responds with the same status code and compatible response shape (exceptions: the intentional behavior changes listed above);
    - **CRITICAL checklist, proven by running the app, not by reading code**: for each checkbox, make a real request and record the result. Security fixes need a negative test: for every protected route call it anonymously (expect 401), as a freshly self-registered non-privileged account (expect 403), and as the privileged account (expect 2xx); try the privilege-escalation payload (e.g. `PUT /users/<id> {"role": "admin"}` as a regular user) and expect 403; try a weak password and expect 400; confirm no response contains a password hash or secret. If sign-up is open, the "regular account" must come from that sign-up;
+   - **Secrets, proven by running the app** (use a clean environment for each run, e.g. `env -i` on POSIX or `Remove-Item Env:NAME` in PowerShell, and restore afterwards):
+     - unset each required secret, one at a time, and start the app: expect a non-zero exit, and the error must name the variable;
+     - set each required secret to a placeholder (`change-me`, `dev-only-change-me`): expect the same failure;
+     - set real values: expect the app to boot and respond on `/health` or an equivalent route;
+     - if seed passwords are generated, run the seed twice and confirm the passwords differ and that the database holds only hashes;
+     - search the new code for literal secrets and seed passwords, using the values quoted in the findings (e.g. `admin123`, `123456`, `change-me`, `pk_live_`, `dev-only-change-me`) and the patterns `os.environ.get(` and `process.env.`: expect zero matches that are fallbacks;
    - re-run the Phase 2 catalog against the new code and confirm no anti-pattern remains. If any remains, do NOT claim zero: list what is left and why.
 6. **Fix and re-validate** until validation passes, or report exactly what fails.
-7. **Final audit of the report**: re-read each CRITICAL and HIGH `Recommendation:` word by word against the new code and list any clause not implemented under `## Validation` with `✗`. Update the project README (auth rules, roles, credentials, new env vars) so docs match the behavior.
+7. **Final audit of the report**: re-read each CRITICAL and HIGH `Recommendation:` word by word against the new code and list any clause not implemented under `## Validation` with `✗`. Update the project README (auth rules, roles, credentials, new env vars, which ones are required) and `.env.example` so docs match the behavior.
 8. Print the output below.
 
 ### Output format
@@ -191,6 +205,7 @@ PHASE 3: REFACTORING COMPLETE
   ✓ Application boots without errors
   ✓ All endpoints respond correctly
   ✓ Every CRITICAL Recommendation applied in full (401/403/2xx checks run)
+  ✓ Required secrets fail at boot when missing or placeholder; no literal secret or seed-password defaults
   ✓ Zero anti-patterns remaining
 ================================
 ```
@@ -204,5 +219,7 @@ Use `✗` instead of `✓` for any check that failed, and add one line under it 
 - Apply each CRITICAL Recommendation **in full**: every clause and every endpoint it mentions. Doing the easy half (authentication) and skipping the rest (authorization, minimum password length) is a defect in this phase.
 - Authorization is separate from authentication. Never ship a destructive endpoint guarded only by "is logged in" when the report asks for admin/owner, especially when sign-up is public.
 - Preserve every original endpoint (URL, method); report any intentional change explicitly.
+- A required secret that is missing must stop the boot (non-zero exit, message naming the variable). Changing that behavior is a `## Behavior changes` item, and the README must say which variables are required.
+- Never leave a literal secret, placeholder or known seed password as a default, including values named "dev" or "example". Their presence in a report finding means the finding is not fixed.
 - Do not delete the original files until the new structure is validated; remove them afterward so no dead duplicate code remains.
 - The structure tree must reflect the files actually created, not the reference example.

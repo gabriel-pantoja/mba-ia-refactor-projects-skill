@@ -3,147 +3,105 @@ ARCHITECTURE AUDIT REPORT
 ================================
 Project: code-smells-project
 Stack:   Python + Flask 3.1.1
-Files:   4 analyzed | ~780 lines of code
+Files:   29 analyzed | ~977 lines of code
 
 ## Summary
-CRITICAL: 6 | HIGH: 7 | MEDIUM: 5 | LOW: 4
+CRITICAL: 1 | HIGH: 6 | MEDIUM: 6 | LOW: 2
 
 ## Findings
 
-### [CRITICAL] SQL Injection
-File: models.py:28, 48-49, 58-60, 68, 92, 110, 127-128, 140, 149-150, 155, 158-160, 163-165, 174, 188, 192, 220, 224, 280, 291-297; app.py:69
-Description: Todas as queries de models.py são montadas por concatenação de strings com valores vindos da requisição (id, nome, email, senha, termo de busca, categoria, status, itens do pedido). Além disso, `/admin/query` executa SQL arbitrário enviado pelo cliente (app.py:69).
-Impact: `POST /login` com email `' OR '1'='1' --` autentica sem senha; `GET /produtos/busca?q=' UNION SELECT ...` extrai a tabela de usuários; qualquer campo permite DROP/DELETE.
-Recommendation: Usar queries parametrizadas (`?` + tupla de parâmetros) em toda a camada de models; remover o executor de SQL arbitrário (playbook: parameterized queries).
-
 ### [CRITICAL] Hardcoded credentials/secrets
-File: app.py:7; controllers.py:289; database.py:76-78
-Description: `SECRET_KEY = "minha-chave-super-secreta-123"` fixo no código e repetido em controllers.py:289; senhas de seed legíveis ("admin123", "123456", "senha123") no código-fonte.
-Impact: Quem tem acesso ao repositório pode forjar sessões/tokens e logar como admin.
-Recommendation: Ler segredos de variáveis de ambiente via módulo `config/settings.py`; seeds sem senha em texto plano (hash gerado em runtime).
-
-### [CRITICAL] Sensitive data exposure
-File: controllers.py:285-289; models.py:83, 99; controllers.py:132, 140
-Description: `/health` devolve `secret_key`, `db_path` e `debug`. `GET /usuarios` e `GET /usuarios/<id>` devolvem o campo `senha` de cada usuário.
-Impact: `curl /health` vaza a chave secreta; `curl /usuarios` vaza todas as senhas.
-Recommendation: Remover segredos/config do `/health`; serializar usuários sem `senha` (DTO explícito).
-
-### [CRITICAL] Unprotected admin / destructive endpoints
-File: app.py:47-57, 59-78
-Description: `POST /admin/reset-db` apaga todas as tabelas e `POST /admin/query` executa qualquer SQL, ambos sem autenticação.
-Impact: Qualquer cliente anônimo pode apagar ou ler todo o banco com uma única requisição.
-Recommendation: Remover `/admin/query`; proteger `/admin/reset-db` com autenticação de admin e habilitar apenas fora de produção.
-
-### [CRITICAL] Plaintext passwords
-File: models.py:110, 128; database.py:31, 76-78
-Description: Senhas gravadas em texto plano e comparadas via `senha = '...'` no SQL.
-Impact: Vazamento do banco (ou do `/usuarios`) expõe todas as credenciais imediatamente.
-Recommendation: Hash com `werkzeug.security.generate_password_hash` / `check_password_hash`; buscar usuário por email e verificar o hash.
-
-### [CRITICAL] God Class / God File
-File: app.py:47-78; controllers.py:264-290; models.py:1-314
-Description: app.py mistura bootstrap, rotas, config e SQL direto em handlers (admin). controllers.py:264-290 executa SQL no `health_check`. models.py (314 linhas) concentra produtos, usuários, pedidos e relatórios, incluindo regras de negócio.
-Impact: Sem separação de responsabilidades; impossível testar ou evoluir um domínio isoladamente.
-Recommendation: Estrutura MVC (config/, models/, controllers/, views/routes, middlewares/) com um módulo por domínio.
+File: src/config/settings.py:37-38; src/models/seed.py:27-29; README.md:23
+Description: Seed passwords fall back to literal values: `SEED_ADMIN_PASSWORD` defaults to "admin123" and `SEED_USER_PASSWORD` to "123456" (settings.py:37-38). `seed_if_empty` uses them to create admin@loja.com, joao@email.com and maria@email.com (seed.py:27-29) on the first boot of any empty database. README.md:23 documents both defaults as development values.
+Impact: Any deployment that does not set these variables gets an admin account with a publicly known password. For example, `POST /login {"email":"admin@loja.com","senha":"admin123"}` returns a valid admin token that unlocks every write route and `GET /pedidos`.
+Recommendation: Remove the literal defaults. Require both variables from the environment and refuse to start when they are missing or set to a known placeholder, or generate random seed passwords and store only their hashes. Mark them as required in the README and in `.env.example`.
 
 ### [HIGH] Debug enabled / insecure configuration
-File: app.py:8, 9, 88; controllers.py:286-288
-Description: `DEBUG = True` e `app.run(host="0.0.0.0", debug=True)` fixos; `CORS(app)` liberado para todas as origens; `/health` reporta "ambiente: producao" com debug ligado.
-Impact: Debugger Werkzeug interativo exposto na rede permite execução remota de código.
-Recommendation: Config por ambiente (`DEBUG` off por padrão, host/porta via env); restringir CORS.
-
-### [HIGH] Missing authentication / authorization
-File: app.py:11-30, 47-78; controllers.py:167-183
-Description: Nenhuma rota exige autenticação; `login` não devolve token/sessão; o campo `tipo` (admin/cliente) nunca é verificado.
-Impact: Qualquer um cria/edita/deleta produtos, lê pedidos de qualquer usuário e muda status de pedidos.
-Recommendation: Emitir token no login e criar middleware/decorator de autenticação e autorização por `tipo`.
-
-### [HIGH] Business logic in Controller / Model
-File: controllers.py:43-54, 74-90, 242-250; models.py:137-146, 256-262
-Description: Regras de validação de domínio e transição de status em controllers; cálculo de total/estoque e faixas de desconto do relatório dentro de models.
-Impact: Regras só testáveis com Flask/DB; mudanças de regra espalhadas em duas camadas.
-Recommendation: Extrair regras para services; controllers só tratam HTTP; models só persistência.
-
-### [HIGH] Global mutable state
-File: database.py:4-10, 86
-Description: `db_connection` global compartilhada entre todas as requisições (`check_same_thread=False`), criada lazy com `global`.
-Impact: Condições de corrida e transações entrelaçadas entre requests concorrentes.
-Recommendation: Conexão por requisição (`flask.g` + teardown) via factory.
+File: src/config/settings.py:28-29; src/app.py:33; src/controllers/sistema_controller.py:33-34
+Description: `DEBUG` comes from `FLASK_DEBUG` and is passed straight to `application.run(..., debug=Settings.DEBUG)`, which enables the Werkzeug interactive debugger. `HOST` is also read from the environment (settings.py:29). `resetar_banco` is guarded only by the DEBUG flag (sistema_controller.py:33-34), so turning debug on also unlocks the database wipe endpoint.
+Impact: With `FLASK_DEBUG=1` and `HOST=0.0.0.0`, the Werkzeug debugger console is reachable from the network, and its PIN is the only barrier against remote code execution. Any admin can then wipe the database through `POST /admin/reset-db`.
+Recommendation: Keep debug off by default and never expose the debugger on a non-local host. Gate the reset endpoint behind its own explicit flag, separate from debug, and keep it out of production.
 
 ### [HIGH] Tight coupling / no dependency injection
-File: controllers.py:2-3, 266; app.py:4, 49, 66; models.py:1, 5, 25, ...
-Description: Controllers e app.py importam e chamam `get_db()` diretamente; todos os models obtêm a conexão do singleton.
-Impact: Impossível trocar o banco ou injetar um mock nos testes.
-Recommendation: Models recebem a conexão (ou repositório) por injeção; composição em app factory.
+File: src/services/pedido_service.py:12,32,36,40,55; src/services/produto_service.py:12,16,23,28,37,44; src/services/usuario_service.py:15,19,27; src/services/auth_service.py:15,32; src/services/admin_service.py:10,15; src/controllers/pedido_controller.py:10; src/controllers/usuario_controller.py:14
+Description: Services call `get_db()` (which reads Flask's request-scoped `g`) or `current_app` directly in every operation instead of receiving a connection or repository. Controllers read `g.user` to authorize requests.
+Impact: Services cannot be unit-tested without a Flask app context and a SQLite file. Swapping the database or stubbing a model means touching every function.
+Recommendation: Pass the connection or repository into the services from the composition root (the app factory). Pass the authenticated user from the middleware into the controller as an argument instead of reading `g` inside controllers.
+
+### [HIGH] Business logic in Model
+File: src/models/pedido_model.py:58-63, 80-87
+Description: `inserir_com_itens` decrements stock per item and raises `ValidationError` (an HTTP-mapped domain error) when stock is insufficient (lines 58-63). `atualizar_status` restores stock when `devolver_estoque` is true (lines 80-87). Both are stock rules that belong in the service layer.
+Impact: The stock rules cannot be reused or tested without a database, and the persistence layer produces an HTTP-level error. Changing a rule means changing persistence code.
+Recommendation: Leave only SQL in the model. Move the decisions (is there enough stock, is stock returned) into `pedido_service`, and let the model run only the conditional UPDATEs it is given.
+
+### [HIGH] Missing state-transition rules (stock inflation on repeated cancellation)
+File: src/services/pedido_service.py:39-51; src/controllers/validators.py:86-90; src/config/settings.py:15
+Description: `atualizar_status` accepts any value in `STATUS_PEDIDO`, including moving a cancelled order back to `pendente`. Stock is returned whenever the new status is `cancelado` and the previous one is not (line 45). So cancelado -> pendente -> cancelado returns the stock twice. A delivered order (`entregue`) can also be cancelled, which returns stock that was already shipped.
+Impact: Each cancel/revert cycle adds the order's quantities back to `produtos.estoque`. For an order of 2 units, the stock ends up 2 units higher than the sales justify, and repeating the cycle adds more. Admin error or misuse corrupts inventory.
+Recommendation: Define an explicit transition map (for example pendente -> aprovado or cancelado, aprovado -> enviado or cancelado, enviado -> entregue, with cancelado terminal) and reject any other transition with 400. Enforce it in the service, not in the validator.
 
 ### [HIGH] Non-atomic operations
-File: models.py:133-169, 275-283
-Description: `criar_pedido` faz check-then-update de estoque sem transação nem `rollback`; retornos antecipados e exceções deixam estado parcial; `atualizar_status_pedido` não verifica se o pedido existe.
-Impact: Duas requisições simultâneas podem vender estoque inexistente; falha no meio deixa pedido sem itens.
-Recommendation: Transação única com `try/except` + `rollback` e UPDATE condicional de estoque.
+File: src/services/pedido_service.py:41-46, 16-26; src/models/pedido_model.py:64-68; src/models/seed.py:21-32
+Description: (a) `atualizar_status` reads the current status (line 41) and writes it later (line 46) with no transaction and no conditional update. Two concurrent cancellations can both see a non-cancelled status and both return stock. (b) `criar` reads prices and stock (lines 16-24) outside the transaction that inserts the order. The total is computed from those prices, while each item row copies `preco` from `produtos` again at insert time (pedido_model.py:64-68), so a price change in between makes `pedido.total` disagree with the item prices. (c) `seed_if_empty` checks only for products (seed.py:22) and commits every row separately (seed.py:24-32). A crash mid-seed leaves products without users, and the next boot skips the seed.
+Impact: Stock can be returned twice under concurrency, totals can disagree with item prices, and a partially seeded database is never repaired.
+Recommendation: Change the status with a conditional `UPDATE pedidos SET status = ? WHERE id = ? AND status = ?` inside one transaction, and check the rowcount. Compute the total from the same prices that are written to the items. Seed inside one transaction and check for users as well as products.
 
 ### [HIGH] Side effects with no implementation
-File: controllers.py:208-210, 247-250
-Description: Envio de email/SMS/push e "Devolver estoque" apenas imprimem mensagens; ao cancelar pedido o estoque não é devolvido.
-Impact: Cancelamentos corrompem o estoque; notificações nunca são enviadas.
-Recommendation: Implementar devolução de estoque no cancelamento (transacional) e isolar notificações em serviço com logging.
+File: src/services/notification_service.py:7-12
+Description: `pedido_criado` logs "Notificação (email/SMS/push) enfileirada" (line 8), but nothing is queued. `pedido_aprovado` logs "preparar envio" (line 12) and does nothing else. Nothing is sent or enqueued.
+Impact: Customers never receive order notifications, while the logs state that they were queued. The misleading log message hides the gap from anyone monitoring operations.
+Recommendation: Either implement a real queue or sender behind this interface, or log accurately (for example "notification not implemented") until one exists. Remove the "enfileirada" claim.
 
-### [MEDIUM] N+1 queries
-File: models.py:187-199, 219-231
-Description: Para cada pedido consulta os itens e, para cada item, consulta o produto (3 níveis de cursor).
-Impact: Número de queries cresce com pedidos × itens.
-Recommendation: Um JOIN (pedidos/itens/produtos) agrupado em memória.
-
-### [MEDIUM] Code duplication
-File: models.py:10-21, 31-40, 79-86, 95-102, 177-199, 209-231, 304-313; controllers.py:30-50, 74-90
-Description: Mapeamento row→dict repetido 7 vezes; `get_pedidos_usuario` e `get_todos_pedidos` copiados; validação de produto duplicada entre criar e atualizar.
-Impact: Correções precisam ser replicadas em vários pontos.
-Recommendation: Funções de serialização únicas e validação centralizada.
+### [MEDIUM] Sensitive data exposure
+File: src/controllers/sistema_controller.py:23-29; src/services/admin_service.py:14-20; src/services/usuario_service.py:28-29
+Description: `GET /health` is anonymous and returns row counts for produtos, usuarios and pedidos (`admin_service.status_saude`). A duplicate sign-up returns "Email já cadastrado" (usuario_service.py:29), which reveals whether an email is registered.
+Impact: Anyone can read order and user volumes, and can enumerate registered emails through the open sign-up. No password or secret is exposed.
+Recommendation: Return only a liveness status from `/health`, moving the counts behind authentication or removing them. Return a generic message on sign-up failure, and consider rate limiting.
 
 ### [MEDIUM] Missing input validation
-File: controllers.py:43-46, 119-121, 169-171, 195-201, 239-243; models.py:140-144
-Description: `preco`/`estoque` sem checagem de tipo (string causa TypeError → 500); `float()` em query params sem tratamento; `request.get_json()` possivelmente `None` em login e status; itens sem `produto_id`/`quantidade` validados; quantidade negativa aceita; usuário do pedido não verificado; email sem formato/unicidade.
-Impact: Entradas inválidas resultam em 500 ou dados inconsistentes (ex.: quantidade negativa aumenta estoque).
-Recommendation: Camada de validação central retornando 400 com mensagens claras.
-
-### [MEDIUM] Leaky / repeated error handling
-File: controllers.py:10-12, 21-22, 60-62, 95-96, 108-109, 125-126, 133-134, 143-144, 164-165, 185-186, 218-220, 226-227, 234-235, 254-255, 261-262, 291-292; app.py:77-78
-Description: Mesmo `try/except Exception` em todos os handlers devolvendo `str(e)` ao cliente.
-Impact: Vaza detalhes internos (SQL, caminhos) e duplica código.
-Recommendation: Error handler global (middleware) com mensagens genéricas e log interno.
+File: src/controllers/validators.py:29-57, 60-68, 93-99; src/controllers/usuario_controller.py:26-27; src/services/auth_service.py:30-33
+Description: `validar_usuario` checks only that `senha` is non-empty (line 62). It has no minimum password length and no maximum length for nome, email or senha. `validar_produto` has no size limit for `descricao` (lines 38, 41) and accepts JSON `NaN`/`Infinity`, because `preco < 0` and `estoque < 0` (lines 47-50) do not reject NaN. `parse_preco` accepts "nan" and "inf" through `float()` (line 97). `login` does not type-check `email` or `senha`: non-string values go straight to `check_password_hash` (auth_service.py:33), which expects strings, so a malformed request is likely to fail as an unhandled error (500) instead of a 400.
+Impact: Weak passwords are accepted at sign-up, text fields are unbounded, and malformed input may return 500 instead of 400.
+Recommendation: Add a minimum password length and a basic policy, add length limits to every text field, reject non-finite numbers (`math.isfinite`), and type-check login fields before using them.
 
 ### [MEDIUM] Weak schema
-File: database.py:14-52
-Description: Sem `NOT NULL`, `UNIQUE` (email), `FOREIGN KEY` ou índices; `PRAGMA foreign_keys` nunca habilitado.
-Impact: Emails duplicados, pedidos órfãos e itens apontando para produtos inexistentes.
-Recommendation: Constraints e FKs no DDL, `PRAGMA foreign_keys=ON`, índice em `pedidos.usuario_id`.
+File: src/models/database.py:10, 13, 22, 28-29
+Description: `descricao` (line 10) and `categoria` (line 13) are nullable, although the validators always send them. Categories are restricted only in Python (`CATEGORIAS_VALIDAS`), with no CHECK constraint. `usuarios.tipo` (line 22) and `pedidos.status` (line 28) have no CHECK. `pedidos.total` (line 29) is nullable.
+Impact: Rows written outside the API (scripts, manual SQL) can hold invalid categories, roles or statuses, or orders with no total.
+Recommendation: Add NOT NULL where the API always fills the value, and CHECK constraints for `tipo`, `status` and `categoria`. This needs a migration, since existing databases must be recreated (the README already asks for that after the last schema change).
 
-### [LOW] print() instead of logging
-File: controllers.py:8, 11, 57, 61, 106, 161, 179, 182, 208-210, 219, 248, 250; app.py:56, 83-86
-Description: Logs via `print`, sem níveis; email de usuários nos logs (161, 179, 182).
-Impact: Sem controle de nível/formato e PII em logs.
-Recommendation: Módulo `logging` configurado centralmente.
+### [MEDIUM] Code duplication
+File: src/controllers/pedido_controller.py:9-11; src/controllers/usuario_controller.py:14-15; src/services/produto_service.py:15-19, 35, 42; src/services/usuario_service.py:18-22; src/services/pedido_service.py:41-43; src/controllers/produto_controller.py:32; src/models/pedido_model.py:50-73, 78-91
+Description: The owner-or-admin check is written twice (pedido_controller.py:9-11 and usuario_controller.py:14-15). The "find or raise NotFound" pattern is repeated in `produto_service.buscar`, `usuario_service.buscar` and `pedido_service.atualizar_status`. Product existence is checked in the controller and again in the service on update (produto_controller.py:32 and produto_service.py:35). The try/commit/rollback block is duplicated in two model functions (pedido_model.py:50-73 and 78-91).
+Impact: A fix applied to one copy, such as a change to the authorization rule, misses the others.
+Recommendation: Create one `require_owner_or_admin` helper in the auth module, a shared `get_or_404` helper for the services, and a single transaction context manager in `database.py`.
 
-### [LOW] Magic numbers / strings
-File: controllers.py:52, 242, 49; models.py:257-262; app.py:7, 85, 88
-Description: Categorias válidas, status de pedido, limites de nome e faixas/percentuais de desconto (10000/0.1, 5000/0.05, 1000/0.02), porta e versão como literais.
-Impact: Difícil localizar e alterar regras.
-Recommendation: Constantes nomeadas em módulo de config/constantes.
+### [MEDIUM] Misplaced responsibility
+File: src/models/pedido_model.py:112-117; src/services/admin_service.py:9-11
+Description: `pedido_model.apagar_tudo` deletes rows from `itens_pedido`, `pedidos`, `produtos` and `usuarios`. The orders model therefore owns persistence for every table, and the admin service reaches the other tables through it.
+Impact: Changes to product or user persistence have to go through the orders model, and any schema change touches unrelated code.
+Recommendation: Move the reset into `database.py`, or have the admin service call each model's own delete function.
 
-### [LOW] Poor naming
-File: controllers.py:14, 24-56, 64, 98, 136, 160; models.py:24, 54, 65, 89, 187, 191, 219, 223
-Description: Parâmetro/variável `id` sombreia builtin; `cursor2`/`cursor3`; prefixos inconsistentes (`get_` vs `listar_`/`buscar_`) e `get_produto_por_id` vs `buscar_produto`.
-Impact: Legibilidade e risco de bugs de shadowing.
-Recommendation: Renomear (`produto_id`, `itens_cursor`) e padronizar nomenclatura.
+### [MEDIUM] Unbounded list queries
+File: src/models/pedido_model.py:26-40; src/models/produto_model.py:17-19; src/models/usuario_model.py:14-15
+Description: `pedido_model.listar`, `produto_model.listar` and `usuario_model.listar` load entire tables with no LIMIT or pagination. `GET /pedidos`, `GET /produtos` and `GET /usuarios` return everything in one response.
+Impact: Response time and memory use grow with the table size, and a large orders table can stall the server.
+Recommendation: Add optional `limit` and `offset` parameters with a server-side maximum page size. Document the change, since the default response would then be paginated.
 
-### [LOW] Dead code and style inconsistency
-File: models.py:2; database.py:2; app.py:11-30, 32, 47, 59
-Description: `import sqlite3` (models) e `import os` (database) não usados; estilos de roteamento misturados (`add_url_rule` e `@app.route`).
-Impact: Ruído e inconsistência.
-Recommendation: Remover imports mortos; usar Blueprints de forma uniforme.
+### [LOW] Magic strings
+File: src/models/pedido_model.py:99-101; src/models/database.py:22; src/config/settings.py:15
+Description: The sales summary SQL uses literal status strings ('pendente', 'aprovado', 'cancelado') instead of the constants defined at settings.py:12-14. The default user type 'cliente' is a literal in the schema (database.py:22). The statuses "enviado" and "entregue" are literals in settings.py:15 with no named constants.
+Impact: Renaming a status means editing both SQL and Python, and a mismatch can go unnoticed.
+Recommendation: Pass the status constants as bound parameters in the SQL (for example `SUM(status = ?)`) and add named constants for every status.
 
-Deprecated APIs: none found for Flask 3.1.1
+### [LOW] Dead code
+File: src/models/database.py:14; src/models/produto_model.py:12
+Description: The `ativo` column (`INTEGER DEFAULT 1`) is never written, filtered on or documented. It is only copied into the product dict (produto_model.py:12).
+Impact: The schema suggests a "disabled product" concept that does not work.
+Recommendation: Remove the column (with a migration), or implement soft delete and filter by `ativo` in the listing queries.
+
+Deprecated APIs: none found for Flask 3.1.1 (flask-cors 5.0.1 checked too)
 
 ================================
-Total: 22 findings
+Total: 15 findings
 ================================

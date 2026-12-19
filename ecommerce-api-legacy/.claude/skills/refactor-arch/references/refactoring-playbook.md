@@ -31,7 +31,13 @@ cursor.execute(query, params)
 ```
 Never interpolate table/column names from user input; whitelist them.
 
-## 2. Hardcoded credentials → config module
+## 2. Hardcoded credentials → config module with required secrets
+
+Three rules, applied to every secret the Phase 2 findings name (signing keys, admin tokens, gateway keys, DB passwords, SMTP passwords, seed passwords):
+
+1. **No literal default for a secret.** Never `os.environ.get("X", "<literal>")` or `process.env.X || '<literal>'`. A default that works in production is a hardcoded credential, even if it is named "dev-only".
+2. **Required secret missing or placeholder → the app refuses to boot.** A secret is required when the finding's Recommendation says the app must fail on boot, or when the app cannot work safely without it. The process must exit with an error that names the variable. Returning 503 later, or logging a warning, does not satisfy this rule. The only exception is an explicit development flag (e.g. `DEBUG=1`), and then the value is random per process, never fixed.
+3. **Optional features are disabled explicitly.** If a secret is not required to boot, the feature that needs it must say so clearly (e.g. 503 with a message), and the change is listed under `## Behavior changes`.
 
 Before:
 ```python
@@ -41,16 +47,73 @@ app.config["DEBUG"] = True
 After (`src/config/settings.py`):
 ```python
 import os
+import secrets
+
+PLACEHOLDERS = {"", "change-me", "dev-only-change-me"}
+
+def required_secret(name: str, debug: bool) -> str:
+    value = os.environ.get(name, "").strip()
+    if value and value not in PLACEHOLDERS:
+        return value
+    if debug:
+        # Development only: random per process, never a fixed value.
+        return secrets.token_urlsafe(32)
+    raise RuntimeError(f"{name} is required. Set it in the environment (see .env.example).")
 
 class Settings:
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-change-me")
     DEBUG = os.environ.get("FLASK_DEBUG", "0") == "1"
+    SECRET_KEY = required_secret("SECRET_KEY", DEBUG)
     DB_PATH = os.environ.get("DB_PATH", "loja.db")
     PORT = int(os.environ.get("PORT", "5000"))
     CATEGORIAS_VALIDAS = ("informatica", "moveis", "vestuario", "geral", "eletronicos", "livros")
     STATUS_PEDIDO = ("pendente", "aprovado", "enviado", "entregue", "cancelado")
 ```
-In production the secret must come from the environment (fail fast if missing when `DEBUG` is off). Document variables in the README / `.env.example`.
+Importing `Settings` is what runs the check, so `python -m src.app` fails before the server starts.
+
+After (Node, `src/config/settings.js`):
+```js
+const crypto = require('crypto');
+
+const PLACEHOLDERS = new Set(['', 'change-me', 'dev-only-change-me']);
+const devMode = process.env.DEBUG === '1'; // use the project's own dev flag name
+
+function requiredSecret(name) {
+    const value = (process.env[name] || '').trim();
+    if (value && !PLACEHOLDERS.has(value)) return value;
+    if (devMode) return crypto.randomBytes(32).toString('hex'); // development only
+    throw new Error(`${name} is required. Set it in the environment (see .env.example).`);
+}
+
+const settings = {
+    adminToken: requiredSecret('ADMIN_TOKEN'),
+    paymentGatewayKey: requiredSecret('PAYMENT_GATEWAY_KEY'),
+    // ...
+};
+```
+
+Document every variable in the README and `.env.example`, and mark each one as required or optional.
+
+## 2b. Seed passwords → random, hashed, never literal
+
+A seed that creates accounts must not contain a readable password, and must not use a fixed fallback such as `admin123`, `123456`, `123` or `senha123`. Use the same rules as above:
+
+- Take the password from its env var if set (`SEED_ADMIN_PASSWORD`, `SEED_USER_PASSWORD`).
+- Otherwise generate a random one at seed time with a CSPRNG (`secrets.token_urlsafe(16)` in Python, `crypto.randomBytes(16)` in Node).
+- Store only the hash, using the project's password hasher (the same one used at login).
+- Show a generated password once, through the logger, and never write it to the repository, the README or `.env.example`.
+- If the seed is destructive (it deletes data), it must also refuse to run outside development, unless an explicit `--force` flag is passed.
+
+Before:
+```python
+("Admin", "admin@loja.com", "admin123", TIPO_ADMIN),
+```
+After:
+```python
+admin_pwd = os.environ.get("SEED_ADMIN_PASSWORD") or secrets.token_urlsafe(16)
+if not os.environ.get("SEED_ADMIN_PASSWORD"):
+    logger.warning("Generated seed admin password (shown once): %s", admin_pwd)
+("Admin", "admin@loja.com", hash_password(admin_pwd), TIPO_ADMIN),
+```
 
 ## 3. Sensitive data exposure → minimal responses
 
